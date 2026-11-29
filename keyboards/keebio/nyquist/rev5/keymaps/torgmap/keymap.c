@@ -404,8 +404,45 @@ void apply_led_layout(const uint8_t* layout[][6]) {
     }
 }
 
+// sticky mod key positions on the left half: {row, col, mod mask}
+typedef struct {
+    uint8_t row, col, mods;
+} sticky_led_t;
+
+static const sticky_led_t sticky_leds[] = {
+    {2, 0, MOD_MASK_SHIFT},
+    {3, 1, MOD_MASK_CTRL},
+    {3, 2, MOD_MASK_ALT},
+    {3, 3, MOD_MASK_GUI},
+};
+
+// paint sticky mod keys red while their one-shot mod is pending (mods are
+// synced to the slave half by SPLIT_MODS_ENABLE)
+static bool sticky_need_clear = false;
+static void apply_sticky_leds(void) {
+    // all sticky keys live on the left half. on the right half, qmk passes
+    // left-half indices (< split count) through unchanged, so they would
+    // light the mirrored key there
+    if (!is_keyboard_left()) return;
+
+    uint8_t os = get_oneshot_mods() | get_oneshot_locked_mods();
+    bool any = false;
+    for (uint8_t i = 0; i < ARRAY_SIZE(sticky_leds); i++) {
+        const sticky_led_t *k = &sticky_leds[i];
+        uint8_t led_index = ledsl[k->row * 6 + k->col];
+        if (os & k->mods) {
+            rgb_matrix_set_color(led_index, RGB_RED);
+            any = true;
+        } else if (sticky_need_clear) {
+            // effects like raindrops don't redraw every led each frame
+            rgb_matrix_set_color(led_index, 0, 0, 0);
+        }
+    }
+    sticky_need_clear = any;
+}
+
 static bool need_clear = false;
-bool rgb_matrix_indicators_user(void) {
+static bool apply_layer_leds(void) {
     uint8_t layer = get_highest_layer(layer_state);
 
     switch(layer) {
@@ -463,4 +500,10 @@ bool rgb_matrix_indicators_user(void) {
     }
 
     return true;
+}
+
+bool rgb_matrix_indicators_user(void) {
+    bool ret = apply_layer_leds();
+    apply_sticky_leds();
+    return ret;
 }
