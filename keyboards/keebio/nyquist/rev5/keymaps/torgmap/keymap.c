@@ -255,14 +255,32 @@ static bool instant_oneshot(instant_oneshot_t *state, uint8_t mods, keyrecord_t 
   return false;
 }
 
+// ctrl/esc: tap is esc, hold + key is ctrl. Holding it alone past
+// TAPPING_TERM but releasing before CTL_ESC_STICKY_MAX makes ctrl sticky.
+#define CTL_ESC LCTL_T(KC_ESC)
+#define CTL_ESC_STICKY_MAX 500
+static instant_oneshot_t ctl_esc_state = {0};
+
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
   // Any other key press means the instant one-shot keys were used as held mods
   if (record->event.pressed) {
     if (keycode != OS_GUI) os_gui_state.interrupted = true;
     if (keycode != OS_CTL) os_ctl_state.interrupted = true;
+    if (keycode != CTL_ESC) ctl_esc_state.interrupted = true;
   }
 
   switch (keycode) {
+    case CTL_ESC:
+      // mod-tap presses reach us only once resolved, so use event times
+      if (record->event.pressed) {
+        ctl_esc_state.timer = record->event.time;
+        ctl_esc_state.interrupted = false;
+      } else if (record->tap.count == 0 && !ctl_esc_state.interrupted &&
+                 TIMER_DIFF_16(record->event.time, ctl_esc_state.timer) < CTL_ESC_STICKY_MAX) {
+        add_oneshot_mods(MOD_BIT(KC_LCTL));
+      }
+      return true; // let mod-tap do esc / ctrl as usual
+
     case OS_GUI:
       return instant_oneshot(&os_gui_state, MOD_BIT(KC_LGUI), record);
 
@@ -409,6 +427,7 @@ typedef struct {
 } sticky_led_t;
 
 static const sticky_led_t sticky_leds[] = {
+    {1, 0, MOD_MASK_CTRL},
     {2, 0, MOD_MASK_SHIFT},
     {3, 1, MOD_MASK_CTRL},
     {3, 2, MOD_MASK_ALT},
