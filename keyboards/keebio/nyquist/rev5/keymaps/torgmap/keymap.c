@@ -411,6 +411,13 @@ layer_state_t layer_state_set_user(layer_state_t state) {
 }
 
 // led positions of nyquist rev5, left side
+//
+// ledsX[row * 6 + col] is the rgb matrix led index (what rgb_matrix_set_color
+// takes) under the key at [row][col] of the 4x12 keymap, cols left to right
+// as seen from above. the indices follow the led chain in the board's
+// keyboard.json (rgb_matrix.layout): it snakes, so rows 0 and 2 count up left
+// to right and rows 1 and 3 count up right to left, and the underglow leds
+// (ledslu/ledsru) are wired into the same chain, hence the gaps (3, 8, 13..).
 const uint8_t ledsl[] = {
     0,   1,  2,  4,  5,  6, // Row 0
     14, 12, 11, 10,  9,  7, // Row 1
@@ -426,7 +433,11 @@ const uint8_t ledslu[] = {
     28, 25, 22 // row 3
 };
 
-// led positions of nyquist rev5, right side
+// led positions of nyquist rev5, right side, laid out like ledsl.
+// the right half's chain starts at 36, not 30: split_count is {36, 36}, as
+// the rev5 pcb has a 5th key row (leds 30-35 on the left, 66-71 on the
+// right) that the 4x12 layout doesn't use. on the right half qmk subtracts
+// 36 to get the local led (rgb_matrix_led_index)
 const uint8_t ledsr[] = {
     36, 37, 38, 40, 41, 42, // Row 0
     50, 48, 47, 46, 45, 43, // Row 1
@@ -473,6 +484,13 @@ void apply_led_layout(const uint8_t* layout[][6]) {
 }
 
 // sticky mod key positions on the left half: {row, col, mod mask}
+// one entry per sticky key: {right, row, col, mods}
+//   right     which half the key is on (false = left, true = right)
+//   row, col  the key's position within that half of the 4x12 keymap: row 0
+//             is the top row, col 0 the leftmost key of that half as seen from
+//             above. looked up in ledsl/ledsr to get the led index
+//   mods      the one-shot mods that light it (red when all are pending)
+// e.g. {true, 3, 5, SM_HYPR} is the bottom right key, HYPR_T(KC_RGHT)
 typedef struct {
     bool right;
     uint8_t row, col, mods;
