@@ -192,7 +192,6 @@ static uint8_t saved_rgb_mode = 0;
 static uint8_t saved_hsv[3] = {0}; // [hue, sat, val]
 
 static bool layer_override_active = false;
-static bool in_bootloader_mode = false;
 static bool bootloader_queued = false;
 static uint32_t bootloader_jump_timer = 0;
 
@@ -263,10 +262,6 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     if (keycode != OS_CTL) os_ctl_state.interrupted = true;
   }
 
-  // Clear bootloader mode on any other keypress
-  if (keycode != QK_BOOT && record->event.pressed) {
-    in_bootloader_mode = false;
-  }
   switch (keycode) {
     case OS_GUI:
       return instant_oneshot(&os_gui_state, MOD_BIT(KC_LGUI), record);
@@ -276,10 +271,14 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
 
     case QK_BOOT:
       if (record->event.pressed) {
-        in_bootloader_mode = true;
+        // drop lower/raise/adjust so neither half paints a layer layout over
+        // the effect (layer state and rgb config are synced to the slave)
+        layer_clear();
 
+        // solid, not breathing: breathing's phase follows the global timer,
+        // so within the 300ms window it is sometimes near dark
         rgb_matrix_sethsv_noeeprom(HSV_WHITE);
-        rgb_matrix_mode_noeeprom(RGB_MATRIX_BREATHING);
+        rgb_matrix_mode_noeeprom(RGB_MATRIX_SOLID_COLOR);
 
         bootloader_queued = true;
         bootloader_jump_timer = timer_read32();
