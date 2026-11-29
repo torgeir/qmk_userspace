@@ -9,3 +9,6 @@
 
 // sticky (one-shot) mods expire if no key follows within 2s
 #define ONESHOT_TIMEOUT 2000
+
+// shorter tapping term for the sticky mod-taps (see get_tapping_term)
+#define TAPPING_TERM_PER_KEY

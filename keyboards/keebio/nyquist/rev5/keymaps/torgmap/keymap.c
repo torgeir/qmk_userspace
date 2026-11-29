@@ -255,32 +255,95 @@ static bool instant_oneshot(instant_oneshot_t *state, uint8_t mods, keyrecord_t 
   return false;
 }
 
-// ctrl/esc: tap is esc, hold + key is ctrl. Holding it alone past
-// TAPPING_TERM but releasing before CTL_ESC_STICKY_MAX makes ctrl sticky.
-#define CTL_ESC LCTL_T(KC_ESC)
-#define CTL_ESC_STICKY_MAX 500
-static instant_oneshot_t ctl_esc_state = {0};
+// sticky mod-taps: tap is the key, hold + key is the mod. Holding one alone
+// past STICKY_TAPPING_TERM but releasing before STICKY_HOLD_MAX makes the mod
+// sticky. tap-then-hold still auto-repeats the key (tap.count > 0).
+#define STICKY_HOLD_MAX 500
+
+typedef struct {
+  uint16_t keycode;
+  instant_oneshot_t state;
+} sticky_mt_t;
+
+static sticky_mt_t sticky_mts[] = {
+  {LCTL_T(KC_ESC)},
+  {LGUI_T(KC_LEFT)},
+  {LALT_T(KC_DOWN)},
+  {LCTL_T(KC_UP)},
+  {HYPR_T(KC_RGHT)},
+};
+
+// shorter tap/hold cutoff for these, so the hold that makes the mod sticky
+// is quicker. a tap slower than this sends the mod instead of the key.
+#define STICKY_TAPPING_TERM 160
+
+uint16_t get_tapping_term(uint16_t keycode, keyrecord_t *record) {
+  for (uint8_t i = 0; i < ARRAY_SIZE(sticky_mts); i++) {
+    if (keycode == sticky_mts[i].keycode) return STICKY_TAPPING_TERM;
+  }
+  return TAPPING_TERM;
+}
+
+static bool process_sticky_mts(uint16_t keycode, keyrecord_t *record) {
+  for (uint8_t i = 0; i < ARRAY_SIZE(sticky_mts); i++) {
+    sticky_mt_t *k = &sticky_mts[i];
+    if (keycode != k->keycode) {
+      if (record->event.pressed) k->state.interrupted = true;
+      continue;
+    }
+    // mod-tap presses reach us only once resolved, so use event times
+    if (record->event.pressed) {
+      k->state.timer = record->event.time;
+      k->state.interrupted = false;
+    } else if (record->tap.count == 0 && !k->state.interrupted &&
+               TIMER_DIFF_16(record->event.time, k->state.timer) < STICKY_HOLD_MAX) {
+      add_oneshot_mods(QK_MOD_TAP_GET_MODS(keycode) & 0xF); // left-hand mod bits
+    }
+  }
+  return true; // let mod-tap do key / mod as usual
+}
+
+// LOWER/RAISE: hold for the layer as usual. Released before STICKY_HOLD_MAX
+// with no other key pressed, the layer becomes one-shot: the next key comes
+// from it, then it turns off (or after ONESHOT_TIMEOUT). Tap again to cancel.
+static instant_oneshot_t lower_state = {0};
+static instant_oneshot_t raise_state = {0};
+
+static bool sticky_layer(instant_oneshot_t *state, uint8_t layer, keyrecord_t *record) {
+  if (record->event.pressed) {
+    // a pending one-shot layer is cleared by any custom keycode press
+    // (process_record), which would drop this layer while it is held, so
+    // drop the one-shot state ourselves. tapping the same layer cancels it.
+    // (reset doesn't turn the layer off, so leave another sticky layer to
+    // process_record, which clears it properly)
+    bool was_sticky = is_oneshot_layer_active() && get_oneshot_layer() == layer;
+    if (was_sticky) reset_oneshot_layer();
+    layer_on(layer);
+    state->timer = record->event.time;
+    state->interrupted = was_sticky;
+  } else {
+    layer_off(layer);
+    if (!state->interrupted &&
+        TIMER_DIFF_16(record->event.time, state->timer) < STICKY_HOLD_MAX) {
+      set_oneshot_layer(layer, ONESHOT_START);
+      clear_oneshot_layer_state(ONESHOT_PRESSED);
+    }
+  }
+  return false;
+}
 
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
   // Any other key press means the instant one-shot keys were used as held mods
   if (record->event.pressed) {
     if (keycode != OS_GUI) os_gui_state.interrupted = true;
     if (keycode != OS_CTL) os_ctl_state.interrupted = true;
-    if (keycode != CTL_ESC) ctl_esc_state.interrupted = true;
+    if (keycode != LOWER) lower_state.interrupted = true;
+    if (keycode != RAISE) raise_state.interrupted = true;
   }
 
-  switch (keycode) {
-    case CTL_ESC:
-      // mod-tap presses reach us only once resolved, so use event times
-      if (record->event.pressed) {
-        ctl_esc_state.timer = record->event.time;
-        ctl_esc_state.interrupted = false;
-      } else if (record->tap.count == 0 && !ctl_esc_state.interrupted &&
-                 TIMER_DIFF_16(record->event.time, ctl_esc_state.timer) < CTL_ESC_STICKY_MAX) {
-        add_oneshot_mods(MOD_BIT(KC_LCTL));
-      }
-      return true; // let mod-tap do esc / ctrl as usual
+  process_sticky_mts(keycode, record);
 
+  switch (keycode) {
     case OS_GUI:
       return instant_oneshot(&os_gui_state, MOD_BIT(KC_LGUI), record);
 
@@ -322,22 +385,10 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
       break;
 
     case LOWER:
-      if (record->event.pressed) {
-        layer_on(_LOWER);
-      } else {
-        layer_off(_LOWER);
-      }
-      return false;
-      break;
+      return sticky_layer(&lower_state, _LOWER, record);
 
     case RAISE:
-      if (record->event.pressed) {
-        layer_on(_RAISE);
-      } else {
-        layer_off(_RAISE);
-      }
-      return false;
-      break;
+      return sticky_layer(&raise_state, _RAISE, record);
   }
 
   return true;
@@ -423,32 +474,46 @@ void apply_led_layout(const uint8_t* layout[][6]) {
 
 // sticky mod key positions on the left half: {row, col, mod mask}
 typedef struct {
+    bool right;
     uint8_t row, col, mods;
 } sticky_led_t;
 
+// a key lights when all of its mods are sticky (all sticky mods are left-hand)
+#define SM_CTL MOD_BIT(KC_LCTL)
+#define SM_SFT MOD_BIT(KC_LSFT)
+#define SM_ALT MOD_BIT(KC_LALT)
+#define SM_GUI MOD_BIT(KC_LGUI)
+#define SM_HYPR (SM_CTL | SM_SFT | SM_ALT | SM_GUI)
+
 static const sticky_led_t sticky_leds[] = {
-    {1, 0, MOD_MASK_CTRL},
-    {2, 0, MOD_MASK_SHIFT},
-    {3, 1, MOD_MASK_CTRL},
-    {3, 2, MOD_MASK_ALT},
-    {3, 3, MOD_MASK_GUI},
+    {false, 1, 0, SM_CTL},
+    {false, 2, 0, SM_SFT},
+    {false, 3, 0, SM_HYPR},
+    {false, 3, 1, SM_CTL},
+    {false, 3, 2, SM_ALT},
+    {false, 3, 3, SM_GUI},
+    {true,  3, 2, SM_GUI},  // left arrow
+    {true,  3, 3, SM_ALT},  // down arrow
+    {true,  3, 4, SM_CTL},  // up arrow
+    {true,  3, 5, SM_HYPR}, // right arrow
 };
 
 // paint sticky mod keys red while their one-shot mod is pending (mods are
 // synced to the slave half by SPLIT_MODS_ENABLE)
 static bool sticky_need_clear = false;
 static void apply_sticky_leds(void) {
-    // all sticky keys live on the left half. on the right half, qmk passes
+    // each half paints only its own keys: on the right half, qmk passes
     // left-half indices (< split count) through unchanged, so they would
-    // light the mirrored key there
-    if (!is_keyboard_left()) return;
+    // light the mirrored key there, and vice versa on the left
+    bool right = !is_keyboard_left();
 
     uint8_t os = get_oneshot_mods() | get_oneshot_locked_mods();
     bool any = false;
     for (uint8_t i = 0; i < ARRAY_SIZE(sticky_leds); i++) {
         const sticky_led_t *k = &sticky_leds[i];
-        uint8_t led_index = ledsl[k->row * 6 + k->col];
-        if (os & k->mods) {
+        if (k->right != right) continue;
+        uint8_t led_index = (right ? ledsr : ledsl)[k->row * 6 + k->col];
+        if ((os & k->mods) == k->mods) {
             rgb_matrix_set_color(led_index, RGB_RED);
             any = true;
         } else if (sticky_need_clear) {
